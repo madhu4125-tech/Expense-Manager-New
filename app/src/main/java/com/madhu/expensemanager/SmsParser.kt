@@ -118,26 +118,28 @@ private fun extractMerchant(text: String, type: TxType): String {
     return ""
 }
 
-fun parseSms(body: String): ParsedSms? {
+fun parseSmsWithReason(body: String): Pair<ParsedSms?, String> {
     val bounded = if (body.length > MAX_SMS_BODY_LENGTH) body.take(MAX_SMS_BODY_LENGTH) else body
     val t = bounded.replace(CARD_RE, "card").replace('\n', ' ')
-    if (SKIP_RE.containsMatchIn(t)) return null
+    SKIP_RE.find(t)?.let { return null to "Skipped word '${it.value}'" }
 
     // first amount that is not a balance / limit figure
     val amountMatch = AMOUNT_RE.findAll(t).firstOrNull { m ->
         val before = t.substring(maxOf(0, m.range.first - 25), m.range.first).lowercase()
         !(before.contains("bal") || before.contains("avl") || before.contains("avail") || before.contains("limit"))
-    } ?: return null
-    val amount = amountMatch.groupValues[1].replace(",", "").toDoubleOrNull() ?: return null
-    if (!amount.isFinite() || amount <= 0.0) return null
+    } ?: return null to "No transaction amount found"
+    val amount = amountMatch.groupValues[1].replace(",", "").toDoubleOrNull() ?: return null to "Invalid amount"
+    if (!amount.isFinite() || amount <= 0.0) return null to "Invalid amount"
 
     val d = DEBIT_RE.find(t)?.range?.first ?: Int.MAX_VALUE
     val c = CREDIT_RE.find(t)?.range?.first ?: Int.MAX_VALUE
-    if (d == Int.MAX_VALUE && c == Int.MAX_VALUE) return null
+    if (d == Int.MAX_VALUE && c == Int.MAX_VALUE) return null to "No debit/credit keyword"
     val type = if (d < c) TxType.EXPENSE else TxType.INCOME
 
-    return ParsedSms(amount, type, extractMerchant(t, type), if (UPI_RE.containsMatchIn(t)) "UPI" else "Bank")
+    return ParsedSms(amount, type, extractMerchant(t, type), if (UPI_RE.containsMatchIn(t)) "UPI" else "Bank") to "ok"
 }
+
+fun parseSms(body: String): ParsedSms? = parseSmsWithReason(body).first
 
 fun suggestCategory(p: ParsedSms, body: String, cats: List<Cat>, rules: Map<String, String>): String {
     fun has(n: String) = cats.any { it.name == n }

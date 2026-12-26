@@ -42,6 +42,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -59,6 +60,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -116,6 +120,13 @@ fun SmsImportSheet(vm: ExpenseViewModel, onDismiss: () -> Unit) {
     val close: () -> Unit = { scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() } }
 
     var granted by remember { mutableStateOf(hasSmsPermission(context)) }
+    var receiveGranted by remember { mutableStateOf(isGranted(context, Manifest.permission.RECEIVE_SMS)) }
+    var notifGranted by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < 33 || isGranted(context, Manifest.permission.POST_NOTIFICATIONS))
+    }
+    var lastSmsStatus by remember {
+        mutableStateOf(appPrefs(context).getString(AutoCapture.PREF_LAST_SMS_STATUS, null))
+    }
     var denied by remember { mutableStateOf(false) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         granted = ok
@@ -125,8 +136,25 @@ fun SmsImportSheet(vm: ExpenseViewModel, onDismiss: () -> Unit) {
     var autoDenied by remember { mutableStateOf(false) }
     val autoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val ok = isGranted(context, Manifest.permission.RECEIVE_SMS)
+        receiveGranted = ok
+        notifGranted = Build.VERSION.SDK_INT < 33 || isGranted(context, Manifest.permission.POST_NOTIFICATIONS)
         vm.updateSmsAuto(ok)
         autoDenied = !ok
+    }
+
+    // Re-check permissions and last captured SMS status when returning from App settings.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                granted = hasSmsPermission(context)
+                receiveGranted = isGranted(context, Manifest.permission.RECEIVE_SMS)
+                notifGranted = Build.VERSION.SDK_INT < 33 || isGranted(context, Manifest.permission.POST_NOTIFICATIONS)
+                lastSmsStatus = appPrefs(context).getString(AutoCapture.PREF_LAST_SMS_STATUS, null)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val today = LocalDate.now()
@@ -212,6 +240,19 @@ fun SmsImportSheet(vm: ExpenseViewModel, onDismiss: () -> Unit) {
                     }
                 })
             }
+            if (vm.smsAuto && !receiveGranted) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "RECEIVE_SMS permission is off, so incoming messages cannot be captured. Open app settings to allow SMS.",
+                    fontSize = 12.sp,
+                    color = cs.error,
+                )
+                TextButton(onClick = {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                    )
+                }) { Text("Open app settings") }
+            }
             if (autoDenied) {
                 Spacer(Modifier.height(8.dp))
                 Text(RESTRICTED_HELP, fontSize = 13.sp, color = cs.onSurfaceVariant)
@@ -221,11 +262,19 @@ fun SmsImportSheet(vm: ExpenseViewModel, onDismiss: () -> Unit) {
                     )
                 }) { Text("Open app settings") }
             }
-            if (vm.smsAuto && Build.VERSION.SDK_INT >= 33 && !isGranted(context, Manifest.permission.POST_NOTIFICATIONS)) {
+            if (vm.smsAuto && Build.VERSION.SDK_INT >= 33 && !notifGranted) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "Notifications are off for this app, so you won't see the Undo prompt. Transactions are still added.",
                     fontSize = 12.sp,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+            if (!lastSmsStatus.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Last SMS: $lastSmsStatus",
+                    fontSize = 11.sp,
                     color = cs.onSurfaceVariant,
                 )
             }

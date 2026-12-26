@@ -25,7 +25,7 @@ class SmsReceiver : BroadcastReceiver() {
             try {
                 AutoCapture.handle(context.applicationContext, sender, body.toString(), now)
             } catch (e: Exception) {
-                // never crash the receiver because of one odd message
+                AutoCapture.recordStatus(context.applicationContext, sender, "Error: ${e.javaClass.simpleName}", now)
             }
         }
     }
@@ -45,17 +45,41 @@ class UndoReceiver : BroadcastReceiver() {
 
 object AutoCapture {
     private const val CHANNEL = "captured_sms"
+    const val PREF_LAST_SMS_STATUS = "lastSmsStatus"
+
+    fun recordStatus(context: Context, sender: String, result: String, dateMillis: Long) {
+        val safeSender = sender.trim().take(24).ifEmpty { "Unknown" }
+        val fmtTime = java.time.Instant.ofEpochMilli(dateMillis)
+            .atZone(zone)
+            .format(java.time.format.DateTimeFormatter.ofPattern("d MMM, h:mm a", java.util.Locale.forLanguageTag("en-IN")))
+        appPrefs(context).edit()
+            .putString(PREF_LAST_SMS_STATUS, "$fmtTime · $safeSender · $result")
+            .apply()
+    }
 
     fun handle(context: Context, sender: String, body: String, dateMillis: Long) {
         val prefs = appPrefs(context)
-        if (!prefs.getBoolean("smsAuto", false)) return
-        if (!isLikelyBankSender(sender)) return
+        if (!prefs.getBoolean("smsAuto", false)) {
+            recordStatus(context, sender, "Ignored (auto-add is off)", dateMillis)
+            return
+        }
+        if (!isLikelyBankSender(sender)) {
+            recordStatus(context, sender, "Ignored (personal/numeric sender)", dateMillis)
+            return
+        }
 
-        val p = parseSms(body) ?: return
+        val (p, reason) = parseSmsWithReason(body)
+        if (p == null) {
+            recordStatus(context, sender, reason, dateMillis)
+            return
+        }
         val key = smsKey(sender, body, dateMillis)
         val oldKey = legacySmsKey(sender, body, dateMillis)
         val existingKeys = readSmsKeys(prefs)
-        if (key in existingKeys || oldKey in existingKeys) return
+        if (key in existingKeys || oldKey in existingKeys) {
+            recordStatus(context, sender, "Duplicate (already added)", dateMillis)
+            return
+        }
 
         val cats = readCategories(prefs)
         val cand = SmsCandidate(
@@ -70,6 +94,8 @@ object AutoCapture {
             catName = suggestCategory(p, body, cats, readSmsRules(prefs)),
         )
         val tx = appendSmsItems(prefs, listOf(cand), commit = true).firstOrNull() ?: return
+        val sign = if (tx.type == TxType.EXPENSE) "-" else "+"
+        recordStatus(context, sender, "Added $sign${fmt(tx.amount)}", dateMillis)
         notifyAdded(context, tx, cats)
     }
 
