@@ -1,7 +1,6 @@
 package com.madhu.expensemanager
 
 import android.app.Application
-import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,8 +61,6 @@ class ExpenseViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadCategories(): List<Cat> = readCategories(prefs)
 
-    private fun persistTransactions() = writeTransactions(prefs, transactions)
-
     private fun persistCategories() = writeCategories(prefs, categories)
 
     /* ---------- settings ---------- */
@@ -85,13 +82,6 @@ class ExpenseViewModel(app: Application) : AndroidViewModel(app) {
 
     /* ---------- transactions ---------- */
 
-    private fun newId(): Long {
-        var id = System.currentTimeMillis()
-        val used = transactions.map { it.id }.toSet()
-        while (id in used) id++
-        return id
-    }
-
     fun saveTransaction(
         id: Long?,
         type: TxType,
@@ -101,36 +91,42 @@ class ExpenseViewModel(app: Application) : AndroidViewModel(app) {
         note: String,
         dateMillis: Long,
     ) {
-        if (id != null) {
-            transactions = transactions.map {
-                if (it.id == id) it.copy(
-                    type = type,
-                    amount = amount,
-                    category = categoryLabel,
-                    method = method,
-                    note = note,
-                    dateMillis = dateMillis,
-                ) else it
-            }
-        } else {
-            val tx = Tx(newId(), amount, type, categoryLabel, method, note, dateMillis)
-            transactions = listOf(tx) + transactions
-            if (method.isNotEmpty()) {
-                lastMethod = method
-                prefs.edit().putString("lastMethod", method).apply()
+        if (!amount.isFinite() || amount <= 0.0) return
+        val safeNote = note.trim().take(MAX_NOTE_LENGTH)
+        val safeCategory = categoryLabel.trim().take(MAX_CATEGORY_LABEL_LENGTH).ifBlank { "📦 $OTHERS" }
+        transactions = mutateTransactions(prefs) { current ->
+            if (id != null) {
+                current.map {
+                    if (it.id == id) it.copy(
+                        type = type,
+                        amount = amount,
+                        category = safeCategory,
+                        method = method,
+                        note = safeNote,
+                        dateMillis = dateMillis,
+                    ) else it
+                }
+            } else {
+                val used = current.map { it.id }.toSet()
+                var newId = System.currentTimeMillis()
+                while (newId in used) newId++
+                val tx = Tx(newId, amount, type, safeCategory, method, safeNote, dateMillis)
+                listOf(tx) + current
             }
         }
-        persistTransactions()
+        if (id == null && method.isNotEmpty()) {
+            lastMethod = method
+            prefs.edit().putString("lastMethod", method).apply()
+        }
     }
 
     fun deleteTransaction(id: Long) {
-        transactions = transactions.filter { it.id != id }
-        persistTransactions()
+        transactions = removeTransactionById(prefs, id)
     }
 
     fun resetTransactions() {
         transactions = emptyList()
-        persistTransactions()
+        writeTransactions(prefs, emptyList())
         prefs.edit().remove("smsKeys").apply()
     }
 
@@ -151,10 +147,11 @@ class ExpenseViewModel(app: Application) : AndroidViewModel(app) {
             list[editIndex] = next
             categories = normalizeCats(list)
             // rename / emoji change flows through to existing transactions
-            transactions = transactions.map {
-                if (catNameOf(it.category) == old) it.copy(category = next.label) else it
+            transactions = mutateTransactions(prefs) { current ->
+                current.map {
+                    if (catNameOf(it.category) == old) it.copy(category = next.label) else it
+                }
             }
-            persistTransactions()
         } else {
             categories = normalizeCats(categories + next)
         }
@@ -166,11 +163,12 @@ class ExpenseViewModel(app: Application) : AndroidViewModel(app) {
         val c = categories.getOrNull(index) ?: return
         if (c.name == OTHERS) return
         val others = categories.first { it.name == OTHERS }
-        transactions = transactions.map {
-            if (catNameOf(it.category) == c.name) it.copy(category = others.label) else it
+        transactions = mutateTransactions(prefs) { current ->
+            current.map {
+                if (catNameOf(it.category) == c.name) it.copy(category = others.label) else it
+            }
         }
         categories = categories.filterIndexed { i, _ -> i != index }
-        persistTransactions()
         persistCategories()
     }
 
@@ -201,8 +199,15 @@ class ExpenseViewModel(app: Application) : AndroidViewModel(app) {
             .toString(2)
     }
 
-    private fun csvCell(v: String): String =
-        if (v.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + v.replace("\"", "\"\"") + "\"" else v
+    private fun csvCell(v: String): String {
+        // Guard against CSV/Excel formula injection when values start with formula characters.
+        val safe = if (v.isNotEmpty() && v[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) "'$v" else v
+        return if (safe.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
+            "\"" + safe.replace("\"", "\"\"") + "\""
+        } else {
+            safe
+        }
+    }
 
     fun buildCsv(): String {
         val lines = mutableListOf("Date,Type,Category,Amount,Note,Method")
@@ -264,8 +269,11 @@ class ExpenseViewModel(app: Application) : AndroidViewModel(app) {
             persistCategories()
         }
         if (r.fresh.isNotEmpty()) {
-            transactions = transactions + r.fresh
-            persistTransactions()
+            transactions = mutateTransactions(prefs) { current ->
+                val existingIds = current.map { it.id }.toSet()
+                val uniqueFresh = r.fresh.filter { it.id !in existingIds }
+                current + uniqueFresh
+            }
         }
     }
 }

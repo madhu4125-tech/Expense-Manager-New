@@ -8,12 +8,21 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.random.Random
 
 const val OTHERS = "Others"
 const val GRAY = 0xFF6B7280L
+const val MAX_NOTE_LENGTH = 200
+const val MAX_CATEGORY_LABEL_LENGTH = 40
+
+private val fallbackIdCounter = AtomicLong(System.currentTimeMillis())
+
+private fun nextFallbackId(): Long {
+    val now = System.currentTimeMillis()
+    return fallbackIdCounter.updateAndGet { prev -> if (now > prev) now else prev + 1 }
+}
 
 enum class TxType(val key: String) { EXPENSE("expense"), INCOME("income") }
 
@@ -153,7 +162,7 @@ fun Tx.toJson(): JSONObject = JSONObject()
 fun txFromJson(o: JSONObject?): Tx? {
     if (o == null) return null
     val amount = o.optDouble("amount", Double.NaN)
-    if (amount.isNaN() || amount <= 0.0) return null
+    if (!amount.isFinite() || amount <= 0.0) return null
     val type = when (o.str("type")) {
         "income" -> TxType.INCOME
         "expense" -> TxType.EXPENSE
@@ -163,12 +172,12 @@ fun txFromJson(o: JSONObject?): Tx? {
     val rawId = if (o.isNull("id")) 0L else o.optLong("id", 0L)
     val method = o.str("method").let { m -> if (METHODS.any { it.name == m }) m else "" }
     return Tx(
-        id = if (rawId > 0) rawId else System.currentTimeMillis() + Random.nextInt(100000),
+        id = if (rawId > 0) rawId else nextFallbackId(),
         amount = amount,
         type = type,
-        category = o.str("category").ifBlank { "📦 $OTHERS" },
+        category = o.str("category").trim().take(MAX_CATEGORY_LABEL_LENGTH).ifBlank { "📦 $OTHERS" },
         method = method,
-        note = o.str("note"),
+        note = o.str("note").take(MAX_NOTE_LENGTH),
         dateMillis = millis,
     )
 }

@@ -21,14 +21,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.annotation.DrawableRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Sms
-import androidx.compose.material.icons.filled.Category
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FabPosition
 import androidx.compose.material3.FloatingActionButton
@@ -48,8 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,13 +67,30 @@ fun HomeScreen(vm: ExpenseViewModel, dark: Boolean) {
     var showCats by remember { mutableStateOf(false) }
     var showBackup by remember { mutableStateOf(false) }
     var showSms by remember { mutableStateOf(false) }
+    var showMonthly by remember { mutableStateOf(false) }
     var showReset by remember { mutableStateOf(false) }
     var deleteId by remember { mutableStateOf<Long?>(null) }
 
     val list = remember(vm.transactions, vm.filter) { filterTx(vm.transactions, vm.filter) }
-    val income = list.filter { it.type == TxType.INCOME }.sumOf { it.amount }
-    val expense = list.filter { it.type == TxType.EXPENSE }.sumOf { it.amount }
+    val income = remember(list) { list.filter { it.type == TxType.INCOME }.sumOf { it.amount } }
+    val expense = remember(list) { list.filter { it.type == TxType.EXPENSE }.sumOf { it.amount } }
     val rows = remember(list, vm.categories) { buildSummary(list, vm.categories) }
+
+    if (showMonthly) {
+        MonthlyScreen(
+            vm = vm,
+            dark = dark,
+            onEditTx = { txId ->
+                editId = txId
+                showAdd = true
+            },
+            onBack = { showMonthly = false },
+        )
+        if (showAdd) {
+            TransactionSheet(vm, editId) { showAdd = false }
+        }
+        return
+    }
 
     Scaffold(
         containerColor = cs.background,
@@ -115,6 +128,7 @@ fun HomeScreen(vm: ExpenseViewModel, dark: Boolean) {
                     onCats = { showCats = true },
                     onBackup = { showBackup = true },
                     onSms = { showSms = true },
+                    onMonthly = { showMonthly = true },
                 )
             }
 
@@ -243,6 +257,7 @@ private fun Header(
     onCats: () -> Unit,
     onBackup: () -> Unit,
     onSms: () -> Unit,
+    onMonthly: () -> Unit,
 ) {
     val bg = if (dark) Color(0xFF1E40AF) else Color(0xFF2563EB)
     val soft = Color(0xFFDBEAFE)
@@ -264,10 +279,10 @@ private fun Header(
         ) {
             Text("My Expenses", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HeaderIcon(if (dark) Icons.Default.LightMode else Icons.Default.DarkMode, "Toggle dark mode", onTheme)
-                HeaderIcon(Icons.Default.Sms, "Import from SMS", onSms)
-                HeaderIcon(Icons.Default.Category, "Manage categories", onCats)
-                HeaderIcon(Icons.Default.CloudUpload, "Backup and restore", onBackup)
+                HeaderIcon(if (dark) R.drawable.ic_light_mode else R.drawable.ic_dark_mode, "Toggle dark mode", onTheme)
+                HeaderIcon(R.drawable.ic_sms, "Import from SMS", onSms)
+                HeaderIcon(R.drawable.ic_category, "Manage categories", onCats)
+                HeaderIcon(R.drawable.ic_cloud_upload, "Backup and restore", onBackup)
             }
         }
 
@@ -284,20 +299,44 @@ private fun Header(
         )
 
         Spacer(Modifier.height(16.dp))
-        Column(
+        Row(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color.White.copy(alpha = 0.2f))
-                .padding(16.dp)
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Total balance", color = soft, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                (if (balance < 0) "-" else "") + fmt(abs(balance)),
-                color = Color.White,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            Column(Modifier.weight(1f)) {
+                Text("Total balance", color = soft, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    (if (balance < 0) "-" else "") + fmt(abs(balance)),
+                    color = Color.White,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.size(8.dp))
+            Row(
+                Modifier
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.22f))
+                    .clickable(onClick = onMonthly)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_calendar_month),
+                    contentDescription = "Monthly report",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text("By month", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -325,7 +364,7 @@ private fun StatCard(arrow: String, arrowColor: Color, label: String, value: Str
 }
 
 @Composable
-private fun HeaderIcon(icon: ImageVector, desc: String, onClick: () -> Unit) {
+private fun HeaderIcon(@DrawableRes iconRes: Int, desc: String, onClick: () -> Unit) {
     Box(
         Modifier
             .size(36.dp)
@@ -334,7 +373,7 @@ private fun HeaderIcon(icon: ImageVector, desc: String, onClick: () -> Unit) {
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = desc, tint = Color.White, modifier = Modifier.size(20.dp))
+        Icon(painter = painterResource(iconRes), contentDescription = desc, tint = Color.White, modifier = Modifier.size(20.dp))
     }
 }
 

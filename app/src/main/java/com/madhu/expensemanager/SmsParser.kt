@@ -2,6 +2,7 @@ package com.madhu.expensemanager
 
 import android.content.Context
 import android.provider.Telephony
+import java.security.MessageDigest
 
 data class SmsMsg(val sender: String, val body: String, val dateMillis: Long)
 
@@ -26,6 +27,7 @@ data class ScanResult(val items: List<SmsCandidate>, val alreadyImported: Int, v
 /* ---------- reading the inbox ---------- */
 
 private const val MAX_MESSAGES = 3000
+private const val MAX_SMS_BODY_LENGTH = 2000
 
 fun readInbox(context: Context, fromMillis: Long, toMillisExclusive: Long): List<SmsMsg> {
     val out = mutableListOf<SmsMsg>()
@@ -51,6 +53,15 @@ fun readInbox(context: Context, fromMillis: Long, toMillisExclusive: Long): List
 /* ---------- parsing bank / UPI messages ---------- */
 
 private val I = RegexOption.IGNORE_CASE
+
+// Typical Indian DLT / alphanumeric bank sender IDs (e.g. VM-HDFCBK, AD-ICICIB-S, SBIUPI).
+// Note: SMS sender IDs can still be spoofed at the carrier level, so users should review auto-added alerts.
+private val BANK_SENDER_RE = Regex("""^(?:[A-Za-z]{2}-)?[A-Za-z0-9]{3,12}(?:-[A-Za-z])?$""")
+
+fun isLikelyBankSender(sender: String): Boolean {
+    val s = sender.trim()
+    return BANK_SENDER_RE.matches(s) && s.count { it.isLetter() } >= 2
+}
 
 private val AMOUNT_RE = Regex("""(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)""", I)
 private val DEBIT_RE = Regex("""\b(debited|debit|spent|paid|withdrawn|withdrawal|purchase|purchased|sent|deducted)\b""", I)
@@ -108,7 +119,8 @@ private fun extractMerchant(text: String, type: TxType): String {
 }
 
 fun parseSms(body: String): ParsedSms? {
-    val t = body.replace(CARD_RE, "card").replace('\n', ' ')
+    val bounded = if (body.length > MAX_SMS_BODY_LENGTH) body.take(MAX_SMS_BODY_LENGTH) else body
+    val t = bounded.replace(CARD_RE, "card").replace('\n', ' ')
     if (SKIP_RE.containsMatchIn(t)) return null
 
     // first amount that is not a balance / limit figure
@@ -117,7 +129,7 @@ fun parseSms(body: String): ParsedSms? {
         !(before.contains("bal") || before.contains("avl") || before.contains("avail") || before.contains("limit"))
     } ?: return null
     val amount = amountMatch.groupValues[1].replace(",", "").toDoubleOrNull() ?: return null
-    if (amount <= 0.0) return null
+    if (!amount.isFinite() || amount <= 0.0) return null
 
     val d = DEBIT_RE.find(t)?.range?.first ?: Int.MAX_VALUE
     val c = CREDIT_RE.find(t)?.range?.first ?: Int.MAX_VALUE
@@ -133,20 +145,39 @@ fun suggestCategory(p: ParsedSms, body: String, cats: List<Cat>, rules: Map<Stri
         rules[p.merchant.lowercase()]?.let { if (has(it)) return it }
     }
     if (p.type == TxType.INCOME) return OTHERS
-    val t = p.merchant + " " + body
+    val t = p.merchant + " " + body.take(MAX_SMS_BODY_LENGTH)
     if (has("Petrol") && PETROL_RE.containsMatchIn(t)) return "Petrol"
     if (has("Investment") && INVEST_RE.containsMatchIn(t)) return "Investment"
     return OTHERS
 }
 
+private fun sha256Hex(input: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+    return buildString(digest.size * 2) {
+        for (b in digest) {
+            val v = b.toInt() and 0xFF
+            append(HEX_CHARS[v ushr 4])
+            append(HEX_CHARS[v and 0x0F])
+        }
+    }
+}
+
+private const val HEX_CHARS = "0123456789abcdef"
+
 /** Same message => same key, whether it was captured live or found later by a scan (day-level, so clock differences don't matter). */
 fun smsKey(sender: String, body: String, dateMillis: Long): String {
+    val day = java.time.Instant.ofEpochMilli(dateMillis).atZone(zone).toLocalDate()
+    return "$sender|${sha256Hex(body.trim())}|$day"
+}
+
+/** Legacy 32-bit hash key format retained read-only to prevent re-importing messages saved before SHA-256 keys. */
+fun legacySmsKey(sender: String, body: String, dateMillis: Long): String {
     val day = java.time.Instant.ofEpochMilli(dateMillis).atZone(zone).toLocalDate()
     return "$sender|${body.trim().hashCode()}|$day"
 }
 
 fun smsNote(p: ParsedSms, sender: String): String =
-    p.merchant.ifEmpty { sender.replace(Regex("^[A-Za-z]{2}-"), "") }
+    p.merchant.ifEmpty { sender.replace(Regex("^[A-Za-z]{2}-"), "") }.take(MAX_NOTE_LENGTH)
 
 fun scanSms(
     context: Context,
@@ -162,11 +193,12 @@ fun scanSms(
     val items = mutableListOf<SmsCandidate>()
     for (m in msgs) {
         // bank / UPI alerts come from named senders like "VM-HDFCBK"; plain phone numbers are people
-        if (!m.sender.any { it.isLetter() }) continue
+        if (!isLikelyBankSender(m.sender)) continue
         val p = parseSms(m.body) ?: continue
         val key = smsKey(m.sender, m.body, m.dateMillis)
+        val oldKey = legacySmsKey(m.sender, m.body, m.dateMillis)
         if (!seen.add(key)) continue
-        if (key in importedKeys) {
+        if (key in importedKeys || oldKey in importedKeys) {
             already++
             continue
         }
@@ -175,7 +207,7 @@ fun scanSms(
             SmsCandidate(
                 key = key,
                 sender = m.sender,
-                body = m.body.trim(),
+                body = m.body.trim().take(MAX_SMS_BODY_LENGTH),
                 dateMillis = m.dateMillis,
                 amount = p.amount,
                 type = p.type,

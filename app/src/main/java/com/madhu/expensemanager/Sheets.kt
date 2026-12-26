@@ -66,8 +66,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -249,7 +251,7 @@ fun TransactionSheet(vm: ExpenseViewModel, editId: Long?, onDismiss: () -> Unit)
 
             OutlinedTextField(
                 value = note,
-                onValueChange = { note = it },
+                onValueChange = { if (it.length <= MAX_NOTE_LENGTH) note = it },
                 label = { Text("Note (optional)") },
                 placeholder = { Text("What was this for?") },
                 singleLine = true,
@@ -259,7 +261,7 @@ fun TransactionSheet(vm: ExpenseViewModel, editId: Long?, onDismiss: () -> Unit)
 
             PrimaryButton("Save transaction") {
                 val amount = amountText.toDoubleOrNull()
-                if (amount == null || amount <= 0.0) {
+                if (amount == null || !amount.isFinite() || amount <= 0.0) {
                     toast(context, "Enter an amount greater than 0")
                     return@PrimaryButton
                 }
@@ -529,13 +531,16 @@ fun BackupSheet(vm: ExpenseViewModel, onSms: () -> Unit, onDismiss: () -> Unit) 
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            val text = readUriText(context, uri)
-            if (text == null) {
-                toast(context, "Could not read that file")
-            } else {
-                when (val r = vm.prepareImport(text)) {
-                    is ImportResult.Error -> toast(context, r.message)
-                    is ImportResult.Ready -> pending = r
+            scope.launch {
+                when (val read = withContext(Dispatchers.IO) { readUriText(context, uri) }) {
+                    ReadTextResult.TooLarge -> toast(context, "Backup file is too large (max 10 MB)")
+                    ReadTextResult.Error -> toast(context, "Could not read that file")
+                    is ReadTextResult.Ok -> {
+                        when (val r = vm.prepareImport(read.text)) {
+                            is ImportResult.Error -> toast(context, r.message)
+                            is ImportResult.Ready -> pending = r
+                        }
+                    }
                 }
             }
         }
@@ -574,7 +579,7 @@ fun BackupSheet(vm: ExpenseViewModel, onSms: () -> Unit, onDismiss: () -> Unit) 
             }
             Spacer(Modifier.height(12.dp))
             ActionRow("📥", "Import backup (JSON)", "Adds transactions and categories you don't already have. Works with backups from the old web app too") {
-                picker.launch(arrayOf("*/*"))
+                picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
             }
         }
     }
