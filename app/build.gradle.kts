@@ -14,6 +14,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "2.0"
+        resourceConfigurations += setOf("en")
     }
 
     val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
@@ -50,10 +51,6 @@ android {
                 signingConfigs.getByName("debug")
             }
         }
-    }
-
-    androidResources {
-        localeFilters += setOf("en")
     }
 
     packaging {
