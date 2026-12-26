@@ -579,7 +579,9 @@ fun BackupSheet(vm: ExpenseViewModel, onSms: () -> Unit, onDismiss: () -> Unit) 
             }
             Spacer(Modifier.height(12.dp))
             ActionRow("📥", "Import backup (JSON)", "Adds transactions and categories you don't already have. Works with backups from the old web app too") {
-                picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                // Use */* because Android file managers often assign unknown or non-standard MIME types
+                // to .json backups; file size (10 MB) and JSON structure are validated strictly after selection.
+                picker.launch(arrayOf("*/*"))
             }
         }
     }

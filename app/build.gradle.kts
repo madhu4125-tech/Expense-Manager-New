@@ -12,7 +12,7 @@ android {
         applicationId = "com.madhu.expensemanager"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
+        versionCode = 2
         versionName = "2.0"
         resourceConfigurations += setOf("en")
     }

@@ -163,14 +163,14 @@ fun txFromJson(o: JSONObject?): Tx? {
     if (o == null) return null
     val amount = o.optDouble("amount", Double.NaN)
     if (!amount.isFinite() || amount <= 0.0) return null
-    val type = when (o.str("type")) {
+    val type = when (o.str("type").trim().lowercase()) {
         "income" -> TxType.INCOME
         "expense" -> TxType.EXPENSE
         else -> return null
     }
     val millis = parseDate(if (o.isNull("date")) null else o.opt("date")) ?: return null
     val rawId = if (o.isNull("id")) 0L else o.optLong("id", 0L)
-    val method = o.str("method").let { m -> if (METHODS.any { it.name == m }) m else "" }
+    val method = o.str("method").trim().let { m -> METHODS.firstOrNull { it.name.equals(m, ignoreCase = true) }?.name ?: "" }
     return Tx(
         id = if (rawId > 0) rawId else nextFallbackId(),
         amount = amount,
