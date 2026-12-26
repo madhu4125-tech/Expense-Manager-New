@@ -23,32 +23,8 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Restore signing keystore (optional)
-        env:
-          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
-          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
-        run: |
-          if [ -n "$RELEASE_KEYSTORE_B64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
-            echo "$RELEASE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            echo "RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-            echo "Using release signing keystore."
-          elif [ -n "$DEBUG_KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
-            echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
-            echo "RELEASE_KEYSTORE_B64 not set; signing optimized release APK with DEBUG_KEYSTORE_B64."
-          else
-            echo "No signing secrets configured; signing optimized release APK with generated debug key."
-          fi
-
-      - name: Build optimized release APK
-        env:
-          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon --stacktrace
+      - name: Build standalone release APK
+        run: gradle assembleRelease -PbuildNumber=${{ github.run_number }} --no-daemon --stacktrace
 
       - name: Report APK size
         run: ls -lh app/build/outputs/apk/release/app-release.apk
@@ -61,6 +37,7 @@ jobs:
           TAG="v${VERSION}-build.${{ github.run_number }}"
           APK_NAME="ExpenseManager-v${VERSION}-build.${{ github.run_number }}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          NOTES="Standalone optimized release APK built from commit ${GITHUB_SHA::7} (package: \`com.madhu.expensemanager.b${{ github.run_number }}\`). Installs independently without needing signing keys or uninstalling older builds."
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_NAME" --repo "${{ github.repository }}" --clobber
           else
@@ -68,6 +45,6 @@ jobs:
               --repo "${{ github.repository }}" \
               --target "$GITHUB_SHA" \
               --title "Expense Manager v${VERSION} (Build #${{ github.run_number }})" \
-              --notes "Optimized release APK built from commit ${GITHUB_SHA::7}." \
+              --notes "$NOTES" \
               --latest
           fi

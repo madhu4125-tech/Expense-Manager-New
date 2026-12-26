@@ -4,35 +4,26 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val buildNumber = (findProperty("buildNumber") as String?)?.toIntOrNull()
+
 android {
     namespace = "com.madhu.expensemanager"
     compileSdk = 35
 
     defaultConfig {
         applicationId = "com.madhu.expensemanager"
+        if (buildNumber != null) {
+            applicationIdSuffix = ".b$buildNumber"
+            versionCode = buildNumber
+            manifestPlaceholders["appLabel"] = "My Expenses #$buildNumber"
+        } else {
+            versionCode = 2
+            manifestPlaceholders["appLabel"] = "My Expenses"
+        }
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
         versionName = "2.0"
         resourceConfigurations += setOf("en")
-    }
-
-    val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
-    val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
-        !System.getenv("RELEASE_STORE_PASSWORD").isNullOrBlank() &&
-        !System.getenv("RELEASE_KEY_ALIAS").isNullOrBlank() &&
-        !System.getenv("RELEASE_KEY_PASSWORD").isNullOrBlank() &&
-        file(releaseKeystorePath).exists()
-
-    signingConfigs {
-        if (hasReleaseSigning) {
-            create("release") {
-                storeFile = file(releaseKeystorePath!!)
-                storePassword = System.getenv("RELEASE_STORE_PASSWORD")
-                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
-                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
-            }
-        }
     }
 
     buildTypes {
@@ -43,13 +34,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Uses release keystore when configured via env vars; otherwise falls back to debug key
-            // so the APK remains installable while still being non-debuggable and R8-shrunk.
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            // Signed with the runner's generated debug key so each standalone build installs
+            // with zero keystore management while staying non-debuggable and R8-shrunk.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
